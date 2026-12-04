@@ -32,6 +32,9 @@ export function TopBar() {
         <span className="topbar-stat-value">{user.current_streak}</span>
       </div>
 
+      <div>
+        <h4>50</h4>
+      </div>
       {/* XP */}
       <div
         className="topbar-stat stat-xp"

@@ -136,7 +136,7 @@ erDiagram
 cd backend
 pip install fastapi uvicorn sqlalchemy python-multipart
 python -m app.seed
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --reload --port 8000
 ```
 Backend API will be accessible at: `http://localhost:8000`  
 Swagger API Docs available at: `http://localhost:8000/docs`
@@ -166,3 +166,19 @@ Frontend Web App will be accessible at: `http://localhost:3000`
 | `POST` | `/api/users/me/hearts/refill` | Refill hearts with gems |
 | `GET` | `/api/leaderboard` | Fetch Emerald League leaderboard rankings |
 | `POST` | `/api/users/me/streak/check` | Verify daily streak continuation |
+
+---
+
+## 🛠️ DevOps, Cloud & IaC Architecture
+
+This project includes a comprehensive, production-ready DevOps implementation based on the architecture specification in `Duolingo_Project_Synopsis.pdf` and expanded with **Terraform**:
+
+- **🐳 Docker**: Multi-stage production container builds for [Next.js frontend](file:///frontend/Dockerfile) and [FastAPI backend](file:///backend/Dockerfile). Unified local stack in [`docker-compose.yml`](file:///docker-compose.yml).
+- **☸️ Kubernetes (k3s)**: Declarative manifests in [`k8s/`](file:///k8s/) featuring Traefik Ingress routing, Rolling updates, Persistent Volume Claims for SQLite (WAL mode), and Horizontal Pod Autoscaling (HPA).
+- **🤖 Jenkins CI/CD**: 9-stage automated pipeline in [`Jenkinsfile`](file:///Jenkinsfile) covering checkout, linting, Pytest test suites, Docker builds, security scanning, registry push, and zero-downtime rolling deployments.
+- **☁️ AWS CloudFormation**: IaC template in [`infrastructure/cfn.yaml`](file:///infrastructure/cfn.yaml) provisioning custom VPC (`10.0.0.0/16`), Subnets, IGW, Security Groups, and bootstrapped Ubuntu 22.04 `t3.large` compute node.
+- **🌍 HashiCorp Terraform**: Production IaC in [`terraform/`](file:///terraform/) provisioning the complete AWS cloud topology, IAM roles, security groups, and automated bootstrap script [`terraform/userdata.sh`](file:///terraform/userdata.sh).
+- **📊 Observability (Prometheus & Grafana)**: Real-time telemetry scraping `/metrics` on FastAPI and host metrics via Node Exporter (`:9100`), rendered on custom dashboards in Grafana (`:3001`).
+
+For detailed operational guides, architecture diagrams, and commands, see **[`DEVOPS.md`](file:///DEVOPS.md)**.
+

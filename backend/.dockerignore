@@ -1,0 +1,15 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+.git/
+.gitignore
+*.md
+.python-version
+duolingo.db
+duolingo.db-shm
+duolingo.db-wal

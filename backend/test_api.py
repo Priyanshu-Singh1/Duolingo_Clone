@@ -13,6 +13,10 @@ def test_health():
     assert res.status_code == 200
     assert res.json() == {"status": "ok"}
 
+def test_metrics():
+    res = client.get("/metrics")
+    assert res.status_code == 200
+
 def test_get_me():
     res = client.get("/api/users/me")
     assert res.status_code == 200

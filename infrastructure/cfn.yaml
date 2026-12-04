@@ -1,0 +1,306 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation IaC for Duolingo Clone Infrastructure - VPC, Subnets, Security Groups, and EC2 with k3s & Docker'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: duolingo-prod
+    Description: Environment naming prefix for AWS resources.
+
+  VpcCIDR:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: IP range (CIDR notation) for the Duolingo VPC.
+
+  PublicSubnetCIDR:
+    Type: String
+    Default: 10.0.1.0/24
+    Description: IP range (CIDR notation) for the public subnet.
+
+  InstanceType:
+    Type: String
+    Default: t2.micro
+    AllowedValues:
+      - t2.micro
+      - t3.micro
+      - t3.small
+      - t3.medium
+      - t3.large
+    Description: EC2 compute instance type (t2.micro / t3.micro are AWS Free Tier eligible).
+
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 Key Pair for SSH remote access. Leave blank if using AWS SSM Session Manager.
+
+  SSHLocation:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: The IP address range that can SSH to the EC2 instance.
+
+Mappings:
+  RegionToAmi:
+    us-east-1:
+      Ubuntu2204: ami-0c7217cdde317cfec
+    us-east-2:
+      Ubuntu2204: ami-05fb0b8c1424f266b
+    us-west-2:
+      Ubuntu2204: ami-008fe2fc65e7164b8
+    eu-west-1:
+      Ubuntu2204: ami-0905a3cb974f1fc7f
+    ap-south-1:
+      Ubuntu2204: ami-03f4878e83fedf440
+
+Resources:
+  # 1. Custom Isolated VPC
+  DuolingoVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpc"
+        - Key: Project
+          Value: Duolingo-Clone
+
+  # 2. Internet Gateway for Public Egress & Ingress
+  DuolingoIGW:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-igw"
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref DuolingoVPC
+      InternetGatewayId: !Ref DuolingoIGW
+
+  # 3. Public Subnet with Auto-Assign Public IP
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref DuolingoVPC
+      CidrBlock: !Ref PublicSubnetCIDR
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-subnet"
+
+  # 4. Route Table & Routing to Internet
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref DuolingoVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-rt"
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref DuolingoIGW
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # 5. Security Group Limiting Exposed Ports Exclusively
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "${EnvironmentName}-security-group"
+      GroupDescription: "Governs ports 22 (SSH), 80 (HTTP), 443 (HTTPS), 8080 (Jenkins), 3001 (Grafana)"
+      VpcId: !Ref DuolingoVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHLocation
+          Description: "SSH Remote Administration"
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: "HTTP Web Traffic (Traefik Ingress)"
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: "HTTPS Secure Web Traffic"
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+          Description: "Jenkins CI/CD Automation Server"
+        - IpProtocol: tcp
+          FromPort: 3001
+          ToPort: 3001
+          CidrIp: 0.0.0.0/0
+          Description: "Grafana Telemetry Dashboard"
+        - IpProtocol: tcp
+          FromPort: 9090
+          ToPort: 9090
+          CidrIp: !Ref VpcCIDR
+          Description: "Prometheus Operational Scrapes (Internal VPC)"
+        - IpProtocol: tcp
+          FromPort: 6443
+          ToPort: 6443
+          CidrIp: !Ref VpcCIDR
+          Description: "k3s Kubernetes API Server"
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: "Allow all outbound traffic"
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-sg"
+
+  # 6. IAM Role & Instance Profile for EC2
+  EC2IAMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvironmentName}-ec2-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: [ec2.amazonaws.com]
+            Action: ['sts:AssumeRole']
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: /
+      Roles:
+        - !Ref EC2IAMRole
+
+  # 7. EC2 Compute Node Hosting Docker, k3s & Jenkins
+  EC2ComputeNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !FindInMap [RegionToAmi, !Ref "AWS::Region", Ubuntu2204]
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref "AWS::NoValue"]
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 25
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+
+          # Configure 2GB Swap Memory (Crucial for AWS Free Tier)
+          if [ ! -f /swapfile ]; then
+              fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+              chmod 600 /swapfile
+              mkswap /swapfile
+              swapon /swapfile
+              echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          fi
+
+          # Update system
+          apt-get update -y && apt-get upgrade -y
+          apt-get install -y curl wget git apt-transport-https ca-certificates gnupg lsb-release
+
+          # 1. Install Docker & Docker Compose
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          chmod a+r /etc/apt/keyrings/docker.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+          apt-get update -y
+          apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          systemctl enable --now docker
+          usermod -aG docker ubuntu
+
+          # 2. Install k3s (Lightweight Kubernetes)
+          curl -sfL https://get.k3s.io | sh -s - --write-kubeconfig-mode 644
+          mkdir -p /home/ubuntu/.kube
+          cp /etc/rancher/k3s/k3s.yaml /home/ubuntu/.kube/config
+          chown -R ubuntu:ubuntu /home/ubuntu/.kube
+          export KUBECONFIG=/home/ubuntu/.kube/config
+          echo 'export KUBECONFIG=/home/ubuntu/.kube/config' >> /home/ubuntu/.bashrc
+
+          # 3. Install Jenkins & OpenJDK 17
+          apt-get install -y openjdk-17-jdk
+          wget -q -O - https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key | gpg --dearmor -o /etc/apt/keyrings/jenkins-keyring.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.gpg] https://pkg.jenkins.io/debian-stable binary/" | tee /etc/apt/sources.list.d/jenkins.list > /dev/null
+          apt-get update -y
+          apt-get install -y jenkins
+          usermod -aG docker jenkins || true
+          systemctl enable --now jenkins
+
+          # Provide Jenkins access to k3s
+          mkdir -p /var/lib/jenkins/.kube
+          cp /etc/rancher/k3s/k3s.yaml /var/lib/jenkins/.kube/config
+          chown -R jenkins:jenkins /var/lib/jenkins/.kube || true
+
+          # 4. Install Helm
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+          echo "Duolingo Clone Cloud Node Provisioning Complete!" > /var/log/duolingo-bootstrap.log
+
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-k3s-node"
+        - Key: Role
+          Value: Kubernetes-Compute-Host
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
+
+Outputs:
+  VPCId:
+    Description: ID of the Duolingo Virtual Private Cloud
+    Value: !Ref DuolingoVPC
+    Export:
+      Name: !Sub "${EnvironmentName}-VPC-ID"
+
+  PublicSubnetId:
+    Description: ID of the Duolingo Public Subnet
+    Value: !Ref PublicSubnet
+
+  SecurityGroupId:
+    Description: ID of the Duolingo Security Group
+    Value: !Ref SecurityGroup
+
+  EC2InstanceId:
+    Description: Instance ID of the k3s compute server
+    Value: !Ref EC2ComputeNode
+
+  EC2PublicIP:
+    Description: Public IP of the Duolingo single-node k3s & Jenkins server
+    Value: !GetAtt EC2ComputeNode.PublicIp
+
+  DuolingoAppURL:
+    Description: Duolingo Web Application URL
+    Value: !Sub "http://${EC2ComputeNode.PublicIp}"
+
+  JenkinsURL:
+    Description: Jenkins CI/CD Automation Web UI
+    Value: !Sub "http://${EC2ComputeNode.PublicIp}:8080"
+
+  GrafanaURL:
+    Description: Grafana Observability Dashboards URL
+    Value: !Sub "http://${EC2ComputeNode.PublicIp}:3001"
